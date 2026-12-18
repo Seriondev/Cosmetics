@@ -1,0 +1,1038 @@
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+      - name: Tulis semua file project
+        run: |
+          mkdir -p $(dirname settings.gradle)
+          cat > settings.gradle <<'VIZKO_EOF'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          rootProject.name = 'vizko-cosmetics'
+          VIZKO_EOF
+          mkdir -p $(dirname gradle.properties)
+          cat > gradle.properties <<'VIZKO_EOF'
+          org.gradle.jvmargs=-Xmx2G
+          minecraft_version=1.21
+          loader_version=0.17.3
+          fabric_version=0.102.0+1.21
+          mod_version=1.0.0
+          VIZKO_EOF
+          mkdir -p $(dirname build.gradle)
+          cat > build.gradle <<'VIZKO_EOF'
+          plugins {
+              id 'fabric-loom' version '1.11-SNAPSHOT'
+          }
+
+          version = project.mod_version
+          group = 'vizko.cosmetics'
+          base { archivesName = 'vizko-cosmetics' }
+
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              mappings loom.officialMojangMappings()
+              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+          }
+
+          processResources {
+              inputs.property "version", project.version
+              filesMatching("fabric.mod.json") { expand "version": project.version }
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              it.options.release = 21
+          }
+
+          java {
+              sourceCompatibility = JavaVersion.VERSION_21
+              targetCompatibility = JavaVersion.VERSION_21
+          }
+          VIZKO_EOF
+          mkdir -p $(dirname src/main/resources/fabric.mod.json)
+          cat > src/main/resources/fabric.mod.json <<'VIZKO_EOF'
+          {
+            "schemaVersion": 1,
+            "id": "vizko_cosmetics",
+            "version": "${version}",
+            "name": "Vizko Cosmetics",
+            "description": "Load model Blockbench (.json / .bbmodel) jadi cosmetics. Menu: Right Shift atau /cos.",
+            "authors": ["Vizko Vico"],
+            "license": "MIT",
+            "environment": "client",
+            "entrypoints": {
+              "client": ["vizko.cosmetics.VizkoCosmeticsClient"]
+            },
+            "depends": {
+              "fabricloader": ">=0.17.3",
+              "minecraft": "~1.21",
+              "java": ">=21",
+              "fabric-api": "*"
+            }
+          }
+          VIZKO_EOF
+          mkdir -p $(dirname src/main/resources/assets/vizko_cosmetics/lang/en_us.json)
+          cat > src/main/resources/assets/vizko_cosmetics/lang/en_us.json <<'VIZKO_EOF'
+          {
+            "key.vizko_cosmetics.open": "Open Cosmetics Menu",
+            "key.categories.vizko_cosmetics": "Vizko Cosmetics"
+          }
+          VIZKO_EOF
+          mkdir -p $(dirname src/main/java/vizko/cosmetics/CosConfig.java)
+          cat > src/main/java/vizko/cosmetics/CosConfig.java <<'VIZKO_EOF'
+          package vizko.cosmetics;
+
+          import com.google.gson.Gson;
+          import com.google.gson.GsonBuilder;
+          import net.fabricmc.loader.api.FabricLoader;
+
+          import java.io.IOException;
+          import java.io.Reader;
+          import java.io.Writer;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.util.LinkedHashMap;
+          import java.util.Map;
+
+          public final class CosConfig {
+
+              public static final class Entry {
+                  public boolean enabled = true;
+                  public String anchor = "head"; // "head" atau "body"
+                  public float[] scale = {1f, 1f, 1f};
+                  public float[] pos = {0f, 0f, 0f};
+              }
+
+              public boolean enabled = true;
+              public Map<String, Entry> cosmetics = new LinkedHashMap<>();
+
+              public static final Path DIR = FabricLoader.getInstance().getGameDir().resolve("vizkocosmetics");
+              public static final Path MODELS = DIR.resolve("models");
+              public static final Path TEXTURES = DIR.resolve("textures");
+              private static final Path FILE = DIR.resolve("config.json");
+              private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+
+              public static CosConfig INSTANCE = new CosConfig();
+
+              public static void ensureDirs() {
+                  try {
+                      Files.createDirectories(MODELS);
+                      Files.createDirectories(TEXTURES);
+                  } catch (IOException e) {
+                      VizkoCosmeticsClient.LOGGER.error("Gagal bikin folder", e);
+                  }
+              }
+
+              public static void load() {
+                  ensureDirs();
+                  if (Files.isRegularFile(FILE)) {
+                      try (Reader r = Files.newBufferedReader(FILE)) {
+                          CosConfig c = GSON.fromJson(r, CosConfig.class);
+                          if (c != null) INSTANCE = c;
+                      } catch (Exception e) {
+                          VizkoCosmeticsClient.LOGGER.error("Config rusak, pakai default", e);
+                      }
+                  }
+                  if (INSTANCE.cosmetics == null) INSTANCE.cosmetics = new LinkedHashMap<>();
+                  for (Entry e : INSTANCE.cosmetics.values()) {
+                      if (e.anchor == null || !(e.anchor.equals("head") || e.anchor.equals("body"))) e.anchor = "head";
+                      if (e.scale == null || e.scale.length != 3) e.scale = new float[]{1f, 1f, 1f};
+                      if (e.pos == null || e.pos.length != 3) e.pos = new float[]{0f, 0f, 0f};
+                  }
+                  save();
+              }
+
+              public static void save() {
+                  try {
+                      Files.createDirectories(DIR);
+                      try (Writer w = Files.newBufferedWriter(FILE)) {
+                          GSON.toJson(INSTANCE, w);
+                      }
+                  } catch (IOException e) {
+                      VizkoCosmeticsClient.LOGGER.error("Gagal simpan config", e);
+                  }
+              }
+
+              public Entry entry(String name, boolean javaJson) {
+                  return cosmetics.computeIfAbsent(name, k -> {
+                      Entry e = new Entry();
+                      if (javaJson) e.pos[1] = 32f; // model .json (block model): taruh di atas kepala
+                      return e;
+                  });
+              }
+
+              public static void resetEntry(Entry e, boolean javaJson) {
+                  e.scale = new float[]{1f, 1f, 1f};
+                  e.pos = new float[]{0f, javaJson ? 32f : 0f, 0f};
+              }
+          }
+          VIZKO_EOF
+          mkdir -p $(dirname src/main/java/vizko/cosmetics/CosModel.java)
+          cat > src/main/java/vizko/cosmetics/CosModel.java <<'VIZKO_EOF'
+          package vizko.cosmetics;
+
+          import net.minecraft.resources.ResourceLocation;
+
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public final class CosModel {
+
+              public static final class Quad {
+                  public final float[] p = new float[12];  // 4 vertex xyz (satuan pixel, sumbu Blockbench)
+                  public final float[] uv = new float[8];  // 4 vertex uv (0..1)
+                  public final float[] n = new float[3];
+              }
+
+              public final String name;
+              public final boolean javaJson;
+              public ResourceLocation texture;
+              public String error;
+              public final List<Quad> quads = new ArrayList<>();
+              public float pivX, pivY, pivZ;
+
+              public CosModel(String name, boolean javaJson) {
+                  this.name = name;
+                  this.javaJson = javaJson;
+              }
+
+              /** Titik skala = tengah bawah model, jadi saat di-size model membesar dari dasarnya. */
+              public void computePivot() {
+                  float minX = Float.MAX_VALUE, maxX = -Float.MAX_VALUE;
+                  float minY = Float.MAX_VALUE;
+                  float minZ = Float.MAX_VALUE, maxZ = -Float.MAX_VALUE;
+                  for (Quad q : quads) {
+                      for (int i = 0; i < 4; i++) {
+                          float x = q.p[i * 3], y = q.p[i * 3 + 1], z = q.p[i * 3 + 2];
+                          if (x < minX) minX = x;
+                          if (x > maxX) maxX = x;
+                          if (y < minY) minY = y;
+                          if (z < minZ) minZ = z;
+                          if (z > maxZ) maxZ = z;
+                      }
+                  }
+                  if (quads.isEmpty()) return;
+                  pivX = (minX + maxX) / 2f;
+                  pivY = minY;
+                  pivZ = (minZ + maxZ) / 2f;
+              }
+          }
+          VIZKO_EOF
+          mkdir -p $(dirname src/main/java/vizko/cosmetics/CosManager.java)
+          cat > src/main/java/vizko/cosmetics/CosManager.java <<'VIZKO_EOF'
+          package vizko.cosmetics;
+
+          import com.google.gson.JsonArray;
+          import com.google.gson.JsonElement;
+          import com.google.gson.JsonObject;
+          import com.google.gson.JsonParser;
+          import com.mojang.blaze3d.platform.NativeImage;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.renderer.texture.DynamicTexture;
+          import net.minecraft.client.renderer.texture.TextureManager;
+          import net.minecraft.resources.ResourceLocation;
+
+          import java.io.ByteArrayInputStream;
+          import java.io.Reader;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.util.ArrayList;
+          import java.util.Base64;
+          import java.util.HashMap;
+          import java.util.LinkedHashMap;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.Map;
+          import java.util.stream.Stream;
+
+          public final class CosManager {
+
+              public static final Map<String, CosModel> MODELS = new LinkedHashMap<>();
+              private static final List<ResourceLocation> TEX_IDS = new ArrayList<>();
+              private static int counter = 0;
+
+              private static final String[] FACES = {"north", "south", "east", "west", "up", "down"};
+
+              private CosManager() {}
+
+              // ------------------------------------------------------------------ reload
+
+              public static void reload() {
+                  Minecraft mc = Minecraft.getInstance();
+                  TextureManager tm = mc.getTextureManager();
+                  for (ResourceLocation id : TEX_IDS) tm.release(id);
+                  TEX_IDS.clear();
+                  MODELS.clear();
+                  CosConfig.ensureDirs();
+
+                  Map<String, Path> files = new LinkedHashMap<>();
+                  Map<String, Boolean> isBb = new HashMap<>();
+                  try (Stream<Path> s = Files.list(CosConfig.MODELS)) {
+                      List<Path> list = new ArrayList<>();
+                      s.filter(Files::isRegularFile).sorted().forEach(list::add);
+                      for (Path p : list) {
+                          String fn = p.getFileName().toString();
+                          String low = fn.toLowerCase(Locale.ROOT);
+                          boolean bb = low.endsWith(".bbmodel");
+                          boolean js = low.endsWith(".json");
+                          if (!bb && !js) continue;
+                          String name = fn.substring(0, fn.lastIndexOf('.'));
+                          if (files.containsKey(name) && !bb) continue; // .bbmodel menang kalau namanya kembar
+                          files.put(name, p);
+                          isBb.put(name, bb);
+                      }
+                  } catch (Exception e) {
+                      VizkoCosmeticsClient.LOGGER.error("Gagal baca folder models", e);
+                  }
+
+                  for (Map.Entry<String, Path> en : files.entrySet()) {
+                      String name = en.getKey();
+                      CosModel m = loadFile(name, en.getValue(), isBb.get(name));
+                      MODELS.put(name, m);
+                      CosConfig.INSTANCE.entry(name, m.javaJson);
+                      if (m.error != null) VizkoCosmeticsClient.LOGGER.warn("[{}] {}", name, m.error);
+                  }
+                  CosConfig.save();
+              }
+
+              private static CosModel loadFile(String name, Path file, boolean bb) {
+                  CosModel m = new CosModel(name, !bb);
+                  try (Reader r = Files.newBufferedReader(file)) {
+                      JsonObject root = JsonParser.parseReader(r).getAsJsonObject();
+                      byte[] png = null;
+                      Path tp = CosConfig.TEXTURES.resolve(name + ".png");
+                      if (Files.isRegularFile(tp)) png = Files.readAllBytes(tp);
+                      else if (bb) png = embedded(root);
+
+                      if (bb) parseBb(root, m); else parseJava(root, m);
+
+                      if (m.error == null && m.quads.isEmpty()) m.error = "model kosong";
+                      if (m.error == null && png == null) m.error = "textures/" + name + ".png tidak ada";
+                      if (m.error == null) {
+                          m.texture = registerTexture(name, png);
+                          m.computePivot();
+                      }
+                  } catch (Throwable t) {
+                      m.error = "gagal baca: " + t.getClass().getSimpleName();
+                      VizkoCosmeticsClient.LOGGER.error("Gagal load " + name, t);
+                  }
+                  return m;
+              }
+
+              private static ResourceLocation registerTexture(String name, byte[] png) throws Exception {
+                  NativeImage img = NativeImage.read(new ByteArrayInputStream(png));
+                  DynamicTexture dt = new DynamicTexture(img);
+                  ResourceLocation id = ResourceLocation.fromNamespaceAndPath(
+                          "vizko_cosmetics", "tex/" + Integer.toHexString(name.hashCode()) + "_" + (counter++));
+                  Minecraft.getInstance().getTextureManager().register(id, dt);
+                  TEX_IDS.add(id);
+                  return id;
+              }
+
+              private static byte[] embedded(JsonObject root) {
+                  try {
+                      JsonArray ts = root.getAsJsonArray("textures");
+                      if (ts == null || ts.size() == 0) return null;
+                      String src = ts.get(0).getAsJsonObject().get("source").getAsString();
+                      int i = src.indexOf("base64,");
+                      if (i < 0) return null;
+                      return Base64.getDecoder().decode(src.substring(i + 7));
+                  } catch (Exception e) {
+                      return null;
+                  }
+              }
+
+              // ------------------------------------------------------------------ java block model (.json)
+
+              private static void parseJava(JsonObject root, CosModel m) {
+                  JsonArray els = root.getAsJsonArray("elements");
+                  if (els == null) {
+                      m.error = "tidak ada \"elements\" di model";
+                      return;
+                  }
+                  List<float[]> noGroups = new ArrayList<>();
+                  for (JsonElement je : els) {
+                      JsonObject e = je.getAsJsonObject();
+                      float[] from = arr(e.get("from"), 3);
+                      float[] to = arr(e.get("to"), 3);
+                      from[0] -= 8f; from[2] -= 8f;
+                      to[0] -= 8f; to[2] -= 8f;
+                      float[] origin = {0f, 0f, 0f};
+                      float rx = 0f, ry = 0f, rz = 0f;
+                      if (e.has("rotation") && e.get("rotation").isJsonObject()) {
+                          JsonObject ro = e.getAsJsonObject("rotation");
+                          float ang = ro.has("angle") ? ro.get("angle").getAsFloat() : 0f;
+                          String axis = ro.has("axis") ? ro.get("axis").getAsString() : "y";
+                          origin = ro.has("origin") ? arr(ro.get("origin"), 3) : new float[]{8f, 8f, 8f};
+                          origin[0] -= 8f; origin[2] -= 8f;
+                          if (axis.equals("x")) rx = ang;
+                          else if (axis.equals("z")) rz = ang;
+                          else ry = ang;
+                      }
+                      JsonObject faces = e.has("faces") ? e.getAsJsonObject("faces") : null;
+                      if (faces == null) continue;
+                      for (String fn : FACES) {
+                          if (!faces.has(fn)) continue;
+                          JsonObject f = faces.getAsJsonObject(fn);
+                          float[] uv = f.has("uv") ? arr(f.get("uv"), 4) : new float[]{0f, 0f, 16f, 16f};
+                          for (int i = 0; i < 4; i++) uv[i] /= 16f;
+                          int rot = f.has("rotation") ? f.get("rotation").getAsInt() : 0;
+                          addFace(m, fn, from, to, uv, rot, origin, rx, ry, rz, noGroups);
+                      }
+                  }
+              }
+
+              // ------------------------------------------------------------------ .bbmodel
+
+              private static final class Ctx {
+                  final CosModel m;
+                  final float rw, rh;
+                  final boolean metaBox;
+                  Ctx(CosModel m, float rw, float rh, boolean metaBox) {
+                      this.m = m; this.rw = rw; this.rh = rh; this.metaBox = metaBox;
+                  }
+              }
+
+              private static void parseBb(JsonObject root, CosModel m) {
+                  float rw = 16f, rh = 16f;
+                  if (root.has("resolution") && root.get("resolution").isJsonObject()) {
+                      JsonObject res = root.getAsJsonObject("resolution");
+                      if (res.has("width")) rw = res.get("width").getAsFloat();
+                      if (res.has("height")) rh = res.get("height").getAsFloat();
+                  }
+                  boolean metaBox = false;
+                  if (root.has("meta") && root.get("meta").isJsonObject()) {
+                      JsonObject meta = root.getAsJsonObject("meta");
+                      metaBox = meta.has("box_uv") && meta.get("box_uv").getAsBoolean();
+                  }
+                  JsonArray els = root.getAsJsonArray("elements");
+                  if (els == null) {
+                      m.error = "tidak ada \"elements\" di model";
+                      return;
+                  }
+                  Ctx c = new Ctx(m, rw, rh, metaBox);
+                  Map<String, JsonObject> byId = new HashMap<>();
+                  for (JsonElement je : els) {
+                      JsonObject e = je.getAsJsonObject();
+                      if (e.has("uuid")) byId.put(e.get("uuid").getAsString(), e);
+                  }
+                  if (root.has("outliner") && root.get("outliner").isJsonArray()) {
+                      walk(root.getAsJsonArray("outliner"), byId, new ArrayList<>(), c);
+                  } else {
+                      for (JsonElement je : els) bbElement(je.getAsJsonObject(), new ArrayList<>(), c);
+                  }
+              }
+
+              private static void walk(JsonArray nodes, Map<String, JsonObject> byId, List<float[]> groups, Ctx c) {
+                  for (JsonElement n : nodes) {
+                      if (n.isJsonPrimitive()) {
+                          JsonObject e = byId.get(n.getAsString());
+                          if (e != null) bbElement(e, groups, c);
+                      } else if (n.isJsonObject()) {
+                          JsonObject g = n.getAsJsonObject();
+                          if (g.has("visibility") && !g.get("visibility").getAsBoolean()) continue;
+                          float[] o = arr(g.get("origin"), 3);
+                          float[] r = arr(g.get("rotation"), 3);
+                          List<float[]> ng = new ArrayList<>(groups);
+                          ng.add(new float[]{o[0], o[1], o[2], r[0], r[1], r[2]});
+                          if (g.has("children") && g.get("children").isJsonArray()) {
+                              walk(g.getAsJsonArray("children"), byId, ng, c);
+                          }
+                      }
+                  }
+              }
+
+              private static void bbElement(JsonObject e, List<float[]> groups, Ctx c) {
+                  if (e.has("type") && !"cube".equals(e.get("type").getAsString())) return;
+                  if (e.has("visibility") && !e.get("visibility").getAsBoolean()) return;
+                  float[] from = arr(e.get("from"), 3);
+                  float[] to = arr(e.get("to"), 3);
+                  float[] origin = arr(e.get("origin"), 3);
+                  float[] rot = arr(e.get("rotation"), 3);
+                  float sx = to[0] - from[0], sy = to[1] - from[1], sz = to[2] - from[2];
+                  float inf = e.has("inflate") ? e.get("inflate").getAsFloat() : 0f;
+                  for (int i = 0; i < 3; i++) { from[i] -= inf; to[i] += inf; }
+                  boolean box = e.has("box_uv") ? e.get("box_uv").getAsBoolean() : c.metaBox;
+                  float[] off = arr(e.get("uv_offset"), 2);
+                  JsonObject faces = e.has("faces") && e.get("faces").isJsonObject() ? e.getAsJsonObject("faces") : null;
+
+                  for (String fn : FACES) {
+                      JsonObject f = (faces != null && faces.has(fn) && faces.get(fn).isJsonObject()) ? faces.getAsJsonObject(fn) : null;
+                      if (f != null && f.has("texture") && f.get("texture").isJsonNull()) continue;
+                      if (f == null && !box) continue;
+                      float[] uv;
+                      if (box) uv = boxUv(fn, off, sx, sy, sz);
+                      else uv = arr(f.get("uv"), 4);
+                      uv[0] /= c.rw; uv[2] /= c.rw;
+                      uv[1] /= c.rh; uv[3] /= c.rh;
+                      int rotF = (f != null && f.has("rotation")) ? f.get("rotation").getAsInt() : 0;
+                      addFace(c.m, fn, from, to, uv, rotF, origin, rot[0], rot[1], rot[2], groups);
+                  }
+              }
+
+              private static float[] boxUv(String face, float[] o, float w, float h, float d) {
+                  float u = o[0], v = o[1];
+                  switch (face) {
+                      case "east":  return new float[]{u, v + d, u + d, v + d + h};
+                      case "north": return new float[]{u + d, v + d, u + d + w, v + d + h};
+                      case "west":  return new float[]{u + d + w, v + d, u + 2 * d + w, v + d + h};
+                      case "south": return new float[]{u + 2 * d + w, v + d, u + 2 * d + 2 * w, v + d + h};
+                      case "up":    return new float[]{u + d, v, u + d + w, v + d};
+                      default:      return new float[]{u + d + w, v + d, u + d + 2 * w, v};
+                  }
+              }
+
+              // ------------------------------------------------------------------ geometri
+
+              private static float[][] corners(String f, float x0, float y0, float z0, float x1, float y1, float z1) {
+                  switch (f) {
+                      case "north": return new float[][]{{x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}};
+                      case "south": return new float[][]{{x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}};
+                      case "east":  return new float[][]{{x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}};
+                      case "west":  return new float[][]{{x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}};
+                      case "up":    return new float[][]{{x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}};
+                      default:      return new float[][]{{x0, y0, z1}, {x1, y0, z1}, {x1, y0, z0}, {x0, y0, z0}};
+                  }
+              }
+
+              private static void addFace(CosModel m, String face, float[] from, float[] to, float[] uv, int rotDeg,
+                                          float[] origin, float rx, float ry, float rz, List<float[]> groups) {
+                  float[][] c = corners(face, from[0], from[1], from[2], to[0], to[1], to[2]);
+                  float[][] t = {{uv[0], uv[1]}, {uv[2], uv[1]}, {uv[2], uv[3]}, {uv[0], uv[3]}};
+                  int steps = ((rotDeg / 90) % 4 + 4) % 4;
+                  CosModel.Quad q = new CosModel.Quad();
+                  for (int k = 0; k < 4; k++) {
+                      float[] p = c[k].clone();
+                      rotate(p, origin, rx, ry, rz);
+                      for (int g = groups.size() - 1; g >= 0; g--) {
+                          float[] gr = groups.get(g);
+                          rotate(p, new float[]{gr[0], gr[1], gr[2]}, gr[3], gr[4], gr[5]);
+                      }
+                      q.p[k * 3] = p[0];
+                      q.p[k * 3 + 1] = p[1];
+                      q.p[k * 3 + 2] = p[2];
+                      float[] tt = t[((k - steps) % 4 + 4) % 4];
+                      q.uv[k * 2] = tt[0];
+                      q.uv[k * 2 + 1] = tt[1];
+                  }
+                  // normal = (BL - TL) x (TR - TL)
+                  float ax = q.p[9] - q.p[0], ay = q.p[10] - q.p[1], az = q.p[11] - q.p[2];
+                  float bx = q.p[3] - q.p[0], by = q.p[4] - q.p[1], bz = q.p[5] - q.p[2];
+                  float nx = ay * bz - az * by;
+                  float ny = az * bx - ax * bz;
+                  float nz = ax * by - ay * bx;
+                  float len = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+                  if (len < 1e-6f) return; // face gepeng, lewati
+                  q.n[0] = nx / len;
+                  q.n[1] = ny / len;
+                  q.n[2] = nz / len;
+                  m.quads.add(q);
+              }
+
+              /** Rotasi urutan X lalu Y lalu Z (sama seperti Blockbench). */
+              private static void rotate(float[] p, float[] o, float rx, float ry, float rz) {
+                  if (rx == 0f && ry == 0f && rz == 0f) return;
+                  float x = p[0] - o[0], y = p[1] - o[1], z = p[2] - o[2];
+                  if (rx != 0f) {
+                      double a = Math.toRadians(rx), cs = Math.cos(a), sn = Math.sin(a);
+                      float ny = (float) (y * cs - z * sn);
+                      float nz = (float) (y * sn + z * cs);
+                      y = ny; z = nz;
+                  }
+                  if (ry != 0f) {
+                      double a = Math.toRadians(ry), cs = Math.cos(a), sn = Math.sin(a);
+                      float nx = (float) (x * cs + z * sn);
+                      float nz = (float) (-x * sn + z * cs);
+                      x = nx; z = nz;
+                  }
+                  if (rz != 0f) {
+                      double a = Math.toRadians(rz), cs = Math.cos(a), sn = Math.sin(a);
+                      float nx = (float) (x * cs - y * sn);
+                      float ny = (float) (x * sn + y * cs);
+                      x = nx; y = ny;
+                  }
+                  p[0] = x + o[0];
+                  p[1] = y + o[1];
+                  p[2] = z + o[2];
+              }
+
+              private static float[] arr(JsonElement e, int n) {
+                  float[] r = new float[n];
+                  if (e != null && e.isJsonArray()) {
+                      JsonArray a = e.getAsJsonArray();
+                      for (int i = 0; i < n && i < a.size(); i++) r[i] = a.get(i).getAsFloat();
+                  }
+                  return r;
+              }
+          }
+          VIZKO_EOF
+          mkdir -p $(dirname src/main/java/vizko/cosmetics/CosmeticLayer.java)
+          cat > src/main/java/vizko/cosmetics/CosmeticLayer.java <<'VIZKO_EOF'
+          package vizko.cosmetics;
+
+          import com.mojang.blaze3d.vertex.PoseStack;
+          import com.mojang.blaze3d.vertex.VertexConsumer;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.model.PlayerModel;
+          import net.minecraft.client.model.geom.ModelPart;
+          import net.minecraft.client.player.AbstractClientPlayer;
+          import net.minecraft.client.renderer.MultiBufferSource;
+          import net.minecraft.client.renderer.RenderType;
+          import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+          import net.minecraft.client.renderer.entity.RenderLayerParent;
+          import net.minecraft.client.renderer.entity.layers.RenderLayer;
+
+          public class CosmeticLayer extends RenderLayer<AbstractClientPlayer, PlayerModel<AbstractClientPlayer>> {
+
+              public CosmeticLayer(RenderLayerParent<AbstractClientPlayer, PlayerModel<AbstractClientPlayer>> parent) {
+                  super(parent);
+              }
+
+              @Override
+              public void render(PoseStack ps, MultiBufferSource buf, int light, AbstractClientPlayer player,
+                                 float limbSwing, float limbSwingAmount, float partialTick,
+                                 float ageInTicks, float netHeadYaw, float headPitch) {
+                  CosConfig cfg = CosConfig.INSTANCE;
+                  if (!cfg.enabled || player.isInvisible()) return;
+                  if (player != Minecraft.getInstance().player) return;
+
+                  for (CosModel m : CosManager.MODELS.values()) {
+                      if (m.error != null || m.texture == null) continue;
+                      CosConfig.Entry e = cfg.cosmetics.get(m.name);
+                      if (e == null || !e.enabled) continue;
+
+                      ps.pushPose();
+                      ModelPart part = "body".equals(e.anchor) ? getParentModel().body : getParentModel().head;
+                      part.translateAndRotate(ps);
+
+                      // balik ke sumbu Blockbench (Y atas), titik 0 = lantai
+                      ps.scale(-1f, -1f, 1f);
+                      ps.translate(0f, -1.5f, 0f);
+                      // posisi (pixel)
+                      ps.translate(e.pos[0] / 16f, e.pos[1] / 16f, e.pos[2] / 16f);
+                      // ukuran, dari tengah bawah model
+                      ps.translate(m.pivX / 16f, m.pivY / 16f, m.pivZ / 16f);
+                      ps.scale(e.scale[0], e.scale[1], e.scale[2]);
+                      ps.translate(-m.pivX / 16f, -m.pivY / 16f, -m.pivZ / 16f);
+
+                      VertexConsumer vc = buf.getBuffer(RenderType.entityCutoutNoCull(m.texture));
+                      PoseStack.Pose pose = ps.last();
+                      int overlay = LivingEntityRenderer.getOverlayCoords(player, 0f);
+                      for (CosModel.Quad q : m.quads) {
+                          for (int i = 0; i < 4; i++) {
+                              vc.addVertex(pose, q.p[i * 3] / 16f, q.p[i * 3 + 1] / 16f, q.p[i * 3 + 2] / 16f)
+                                      .setColor(255, 255, 255, 255)
+                                      .setUv(q.uv[i * 2], q.uv[i * 2 + 1])
+                                      .setOverlay(overlay)
+                                      .setLight(light)
+                                      .setNormal(pose, q.n[0], q.n[1], q.n[2]);
+                          }
+                      }
+                      ps.popPose();
+                  }
+              }
+          }
+          VIZKO_EOF
+          mkdir -p $(dirname src/main/java/vizko/cosmetics/VizkoCosmeticsClient.java)
+          cat > src/main/java/vizko/cosmetics/VizkoCosmeticsClient.java <<'VIZKO_EOF'
+          package vizko.cosmetics;
+
+          import com.mojang.blaze3d.platform.InputConstants;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
+          import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+          import net.fabricmc.fabric.api.client.rendering.v1.LivingEntityFeatureRendererRegistrationCallback;
+          import net.minecraft.client.KeyMapping;
+          import net.minecraft.client.renderer.entity.player.PlayerRenderer;
+          import org.lwjgl.glfw.GLFW;
+          import org.slf4j.Logger;
+          import org.slf4j.LoggerFactory;
+
+          public class VizkoCosmeticsClient implements ClientModInitializer {
+
+              public static final Logger LOGGER = LoggerFactory.getLogger("vizko_cosmetics");
+              public static KeyMapping OPEN_KEY;
+              private static boolean openRequested = false;
+
+              @Override
+              public void onInitializeClient() {
+                  CosConfig.load();
+
+                  OPEN_KEY = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                          "key.vizko_cosmetics.open", InputConstants.Type.KEYSYM,
+                          GLFW.GLFW_KEY_RIGHT_SHIFT, "key.categories.vizko_cosmetics"));
+
+                  LivingEntityFeatureRendererRegistrationCallback.EVENT.register(
+                          (entityType, entityRenderer, registrationHelper, context) -> {
+                              if (entityRenderer instanceof PlayerRenderer pr) {
+                                  registrationHelper.register(new CosmeticLayer(pr));
+                              }
+                          });
+
+                  ClientLifecycleEvents.CLIENT_STARTED.register(client -> CosManager.reload());
+
+                  ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
+                          dispatcher.register(ClientCommandManager.literal("cos").executes(ctx -> {
+                              openRequested = true;
+                              return 1;
+                          })));
+
+                  ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+                      boolean pressed = false;
+                      while (OPEN_KEY.consumeClick()) pressed = true;
+                      if ((pressed || openRequested) && mc.player != null && mc.screen == null) {
+                          openRequested = false;
+                          mc.setScreen(new CosmeticScreen());
+                      }
+                  });
+              }
+          }
+          VIZKO_EOF
+          mkdir -p $(dirname src/main/java/vizko/cosmetics/CosmeticScreen.java)
+          cat > src/main/java/vizko/cosmetics/CosmeticScreen.java <<'VIZKO_EOF'
+          package vizko.cosmetics;
+
+          import net.minecraft.client.gui.GuiGraphics;
+          import net.minecraft.client.gui.components.AbstractWidget;
+          import net.minecraft.client.gui.narration.NarrationElementOutput;
+          import net.minecraft.client.gui.screens.Screen;
+          import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+          import net.minecraft.network.chat.Component;
+
+          import java.util.ArrayList;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.function.Consumer;
+          import java.util.function.Supplier;
+
+          public class CosmeticScreen extends Screen {
+
+              private static String selected = null;
+              private static float listScroll = 0f;
+
+              private int px, py, pw, ph, leftW, ctop, panelH;
+              private static final int PAD = 8;
+
+              public CosmeticScreen() {
+                  super(Component.literal("Vizko Cosmetics"));
+              }
+
+              @Override
+              public boolean isPauseScreen() {
+                  return false;
+              }
+
+              // ------------------------------------------------------------------ layout
+
+              @Override
+              protected void init() {
+                  pw = Math.min(width - 10, 390);
+                  ph = Math.min(height - 10, 224);
+                  px = (width - pw) / 2;
+                  py = (height - ph) / 2;
+                  leftW = Math.max(90, pw / 3);
+                  ctop = py + PAD + 18;
+                  panelH = ph - 18 - PAD * 2;
+
+                  CosConfig cfg = CosConfig.INSTANCE;
+                  if (selected == null || !CosManager.MODELS.containsKey(selected)) {
+                      selected = CosManager.MODELS.isEmpty() ? null : CosManager.MODELS.keySet().iterator().next();
+                  }
+
+                  // header
+                  int bw = 86;
+                  addRenderableWidget(new GButton(px + pw - PAD - bw, py + PAD - 2, bw, 14,
+                          () -> "Cosmetics: " + (cfg.enabled ? "ON" : "OFF"),
+                          () -> { cfg.enabled = !cfg.enabled; CosConfig.save(); }));
+                  addRenderableWidget(new GButton(px + pw - PAD - bw - 54, py + PAD - 2, 50, 14,
+                          () -> "Reload",
+                          () -> { CosManager.reload(); rebuildWidgets(); }));
+
+                  int rx = px + leftW + PAD;
+                  int rw = pw - leftW - PAD * 2;
+                  int listH = Math.max(26, Math.min(70, ph - 104));
+                  addRenderableWidget(new GList(rx, ctop, rw, listH));
+
+                  if (selected == null) return;
+                  CosModel model = CosManager.MODELS.get(selected);
+                  CosConfig.Entry e = cfg.entry(selected, model.javaJson);
+
+                  int by = ctop + listH + 4;
+                  int gap = 3;
+                  int bwid = (rw - gap * 2) / 3;
+                  addRenderableWidget(new GButton(rx, by, bwid, 14,
+                          () -> "Aktif: " + (e.enabled ? "ON" : "OFF"),
+                          () -> { e.enabled = !e.enabled; CosConfig.save(); }));
+                  addRenderableWidget(new GButton(rx + bwid + gap, by, bwid, 14,
+                          () -> "Pasang: " + ("body".equals(e.anchor) ? "Badan" : "Kepala"),
+                          () -> { e.anchor = "body".equals(e.anchor) ? "head" : "body"; CosConfig.save(); }));
+                  addRenderableWidget(new GButton(rx + (bwid + gap) * 2, by, rw - (bwid + gap) * 2, 14,
+                          () -> "Reset",
+                          () -> { CosConfig.resetEntry(e, model.javaJson); CosConfig.save(); rebuildWidgets(); }));
+
+                  int sy = by + 14 + 4;
+                  int colW = (rw - 6) / 2;
+                  int x2 = rx + colW + 6;
+                  String[] ax = {"X", "Y", "Z"};
+                  for (int i = 0; i < 3; i++) {
+                      final int idx = i;
+                      int y = sy + i * 17;
+                      addRenderableWidget(new GSlider(rx, y, colW, 14, "Size " + ax[i], 0.1f, 5f, 0.05f,
+                              e.scale[i], 2, v -> e.scale[idx] = v));
+                      addRenderableWidget(new GSlider(x2, y, rw - colW - 6, 14, "Pos " + ax[i],
+                              i == 1 ? -32f : -32f, i == 1 ? 64f : 32f, 0.5f,
+                              e.pos[i], 1, v -> e.pos[idx] = v));
+                  }
+              }
+
+              @Override
+              public void removed() {
+                  CosConfig.save();
+              }
+
+              @Override
+              public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+                  if (VizkoCosmeticsClient.OPEN_KEY.matches(keyCode, scanCode)) {
+                      onClose();
+                      return true;
+                  }
+                  return super.keyPressed(keyCode, scanCode, modifiers);
+              }
+
+              // ------------------------------------------------------------------ gambar
+
+              @Override
+              public void renderBackground(GuiGraphics g, int mx, int my, float pt) {
+                  super.renderBackground(g, mx, my, pt);
+                  glass(g, px, py, pw, ph, 10, 0x26, 0x24, 0x70);
+                  glass(g, px + PAD, ctop, leftW - PAD, panelH, 8, 0x16, 0x16, 0x50);
+
+                  g.drawString(this.font, "Vizko Cosmetics", px + PAD + 2, py + PAD + 1, 0xFFFFFFFF, true);
+
+                  if (this.minecraft != null && this.minecraft.player != null) {
+                      int x1 = px + PAD + 2, y1 = ctop + 2;
+                      int x2 = px + leftW - 2, y2 = ctop + panelH - 2;
+                      int scale = Math.max(10, (int) ((y2 - y1) * 0.42f));
+                      InventoryScreen.renderEntityInInventoryFollowsMouse(g, x1, y1, x2, y2, scale, 0.0625f,
+                              (float) mx, (float) my, this.minecraft.player);
+                  }
+              }
+
+              private static int inset(int i, int r) {
+                  if (i >= r) return 0;
+                  double d = r - i - 0.5;
+                  return (int) Math.round(r - Math.sqrt((double) r * r - d * d));
+              }
+
+              /** Panel kaca: isi tembus pandang + kilau di atas + garis tepi putih tipis. */
+              static void glass(GuiGraphics g, int x, int y, int w, int h, int r, int baseA, int hiA, int borderA) {
+                  r = Math.max(0, Math.min(r, Math.min(w, h) / 2));
+                  int half = Math.max(1, h / 2);
+                  for (int i = 0; i < h; i++) {
+                      int ri = i < r ? i : (i >= h - r ? h - 1 - i : r);
+                      int ins = inset(ri, r);
+                      int a = baseA;
+                      if (i < half) a += (int) (hiA * (1f - i / (float) half));
+                      a = Math.min(a, 255);
+                      g.fill(x + ins, y + i, x + w - ins, y + i + 1, (a << 24) | 0xDCEBFF);
+                  }
+                  int bc = (borderA << 24) | 0xFFFFFF;
+                  for (int i = 0; i < h; i++) {
+                      if (i == 0 || i == h - 1) {
+                          int ins = inset(i == 0 ? 0 : 0, r);
+                          g.fill(x + ins, y + i, x + w - ins, y + i + 1, bc);
+                          continue;
+                      }
+                      int ri = i < r ? i : (i >= h - r ? h - 1 - i : r);
+                      int ins = inset(ri, r);
+                      int prev = ri > 0 ? inset(ri - 1, r) : ins;
+                      int seg = Math.max(1, prev - ins);
+                      if (ri >= r) seg = 1;
+                      g.fill(x + ins, y + i, x + ins + seg, y + i + 1, bc);
+                      g.fill(x + w - ins - seg, y + i, x + w - ins, y + i + 1, bc);
+                  }
+              }
+
+              // ------------------------------------------------------------------ widget kaca
+
+              private abstract class GW extends AbstractWidget {
+                  GW(int x, int y, int w, int h) {
+                      super(x, y, w, h, Component.empty());
+                  }
+
+                  @Override
+                  protected void updateWidgetNarration(NarrationElementOutput out) {
+                  }
+              }
+
+              private final class GButton extends GW {
+                  private final Supplier<String> label;
+                  private final Runnable action;
+
+                  GButton(int x, int y, int w, int h, Supplier<String> label, Runnable action) {
+                      super(x, y, w, h);
+                      this.label = label;
+                      this.action = action;
+                  }
+
+                  @Override
+                  protected void renderWidget(GuiGraphics g, int mx, int my, float pt) {
+                      int boost = isHovered() ? 0x1C : 0;
+                      glass(g, getX(), getY(), getWidth(), getHeight(), 4, 0x22 + boost, 0x20, 0x60 + boost);
+                      g.drawCenteredString(font, label.get(), getX() + getWidth() / 2, getY() + (getHeight() - 8) / 2, 0xFFFFFFFF);
+                  }
+
+                  @Override
+                  public void onClick(double mx, double my) {
+                      action.run();
+                  }
+              }
+
+              private final class GSlider extends GW {
+                  private final String label;
+                  private final float min, max, step;
+                  private final int decimals;
+                  private final Consumer<Float> cb;
+                  private float val;
+
+                  GSlider(int x, int y, int w, int h, String label, float min, float max, float step,
+                          float initial, int decimals, Consumer<Float> cb) {
+                      super(x, y, w, h);
+                      this.label = label;
+                      this.min = min;
+                      this.max = max;
+                      this.step = step;
+                      this.decimals = decimals;
+                      this.cb = cb;
+                      this.val = Math.max(min, Math.min(max, initial));
+                  }
+
+                  private void setFromMouse(double mx) {
+                      float t = (float) ((mx - getX()) / (double) getWidth());
+                      t = Math.max(0f, Math.min(1f, t));
+                      float v = min + t * (max - min);
+                      v = Math.round(v / step) * step;
+                      v = Math.max(min, Math.min(max, v));
+                      val = v;
+                      cb.accept(v);
+                  }
+
+                  @Override
+                  protected void renderWidget(GuiGraphics g, int mx, int my, float pt) {
+                      int boost = isHovered() ? 0x14 : 0;
+                      glass(g, getX(), getY(), getWidth(), getHeight(), 4, 0x1A + boost, 0x18, 0x55 + boost);
+                      float t = (val - min) / (max - min);
+                      int fw = (int) ((getWidth() - 4) * t);
+                      if (fw > 0) g.fill(getX() + 2, getY() + 2, getX() + 2 + fw, getY() + getHeight() - 2, 0x50BFE0FF);
+                      String txt = label + ": " + String.format(Locale.ROOT, "%." + decimals + "f", val);
+                      g.drawCenteredString(font, txt, getX() + getWidth() / 2, getY() + (getHeight() - 8) / 2, 0xFFFFFFFF);
+                  }
+
+                  @Override
+                  public void onClick(double mx, double my) {
+                      setFromMouse(mx);
+                  }
+
+                  @Override
+                  protected void onDrag(double mx, double my, double dx, double dy) {
+                      setFromMouse(mx);
+                  }
+
+                  @Override
+                  public void onRelease(double mx, double my) {
+                      CosConfig.save();
+                  }
+              }
+
+              private final class GList extends GW {
+                  private static final int ROW = 13;
+
+                  GList(int x, int y, int w, int h) {
+                      super(x, y, w, h);
+                  }
+
+                  private List<String> names() {
+                      return new ArrayList<>(CosManager.MODELS.keySet());
+                  }
+
+                  private float maxScroll(int n) {
+                      return Math.max(0f, n * ROW + 6 - getHeight());
+                  }
+
+                  @Override
+                  protected void renderWidget(GuiGraphics g, int mx, int my, float pt) {
+                      glass(g, getX(), getY(), getWidth(), getHeight(), 6, 0x12, 0x10, 0x48);
+                      List<String> names = names();
+                      if (names.isEmpty()) {
+                          g.drawString(font, "Folder models masih kosong", getX() + 6, getY() + 6, 0xFFCCCCCC, false);
+                          g.drawString(font, "vizkocosmetics/models", getX() + 6, getY() + 18, 0xFFAAAAAA, false);
+                          return;
+                      }
+                      listScroll = Math.max(0f, Math.min(listScroll, maxScroll(names.size())));
+                      g.enableScissor(getX() + 2, getY() + 2, getX() + getWidth() - 2, getY() + getHeight() - 2);
+                      int y = getY() + 3 - (int) listScroll;
+                      for (String n : names) {
+                          if (y + ROW > getY() && y < getY() + getHeight()) {
+                              if (n.equals(selected)) {
+                                  g.fill(getX() + 3, y, getX() + getWidth() - 3, y + ROW - 1, 0x40FFFFFF);
+                              }
+                              CosModel m = CosManager.MODELS.get(n);
+                              CosConfig.Entry en = CosConfig.INSTANCE.cosmetics.get(n);
+                              boolean on = en == null || en.enabled;
+                              int col = m.error != null ? 0xFFFF8080 : (on ? 0xFFFFFFFF : 0xFF909090);
+                              String txt = n;
+                              if (m.error != null) txt = n + "  ! " + m.error;
+                              txt = font.plainSubstrByWidth(txt, getWidth() - 14);
+                              g.drawString(font, txt, getX() + 6, y + 2, col, false);
+                          }
+                          y += ROW;
+                      }
+                      g.disableScissor();
+                  }
+
+                  @Override
+                  public void onClick(double mx, double my) {
+                      List<String> names = names();
+                      int idx = (int) ((my - getY() - 3 + listScroll) / ROW);
+                      if (idx >= 0 && idx < names.size()) {
+                          selected = names.get(idx);
+                          rebuildWidgets();
+                      }
+                  }
+
+                  @Override
+                  public boolean mouseScrolled(double mx, double my, double sx, double sy) {
+                      if (!isMouseOver(mx, my)) return false;
+                      listScroll = Math.max(0f, Math.min(listScroll - (float) sy * ROW, maxScroll(CosManager.MODELS.size())));
+                      return true;
+                  }
+              }
+          }
+          VIZKO_EOF
+      - run: gradle build --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vizko-cosmetics
+          path: build/libs/vizko-cosmetics-*[0-9].jar
